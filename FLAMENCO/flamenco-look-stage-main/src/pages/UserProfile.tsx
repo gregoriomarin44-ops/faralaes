@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, MapPin, MessageCircle, User } from "lucide-react";
 import { toast } from "sonner";
 import placeholderImage from "@/assets/product-traje-coral.jpg";
+import { SellerTrustBadges } from "@/components/SellerTrustBadges";
 import { supabase } from "@/integrations/supabase/client";
 
 type Profile = {
@@ -12,6 +13,8 @@ type Profile = {
   location: string | null;
   bio: string | null;
   phone: string | null;
+  phone_verified: boolean | null;
+  seller_badge: string | null;
 };
 
 type ListingImage = {
@@ -22,6 +25,7 @@ type ListingImage = {
 
 type Listing = {
   id: string;
+  seller_id: string;
   title: string;
   price_cents: number;
   category: string;
@@ -66,10 +70,15 @@ const UserProfile = () => {
   const navigate = useNavigate();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [listings, setListings] = useState<Listing[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      setCurrentUserId(data.user?.id || null);
+    });
+
     const loadProfile = async () => {
       if (!id) {
         setNotFound(true);
@@ -81,7 +90,7 @@ const UserProfile = () => {
 
       const { data: profileData, error: profileError } = await (supabase as any)
         .from("profiles")
-        .select("id,username,full_name,location,bio,phone")
+        .select("id,username,full_name,location,bio,phone,phone_verified,seller_badge")
         .eq("id", id)
         .maybeSingle();
 
@@ -98,9 +107,15 @@ const UserProfile = () => {
         return;
       }
 
+      console.log("[UserProfile] seller trust profile", {
+        sellerId: id,
+        phone_verified: profileData.phone_verified,
+        seller_badge: profileData.seller_badge,
+      });
+
       const { data: listingsData, error: listingsError } = await (supabase as any)
         .from("listings")
-        .select("id,title,price_cents,category,size,color,location,condition,published_at,listing_images(storage_path,alt_text,sort_order)")
+        .select("id,seller_id,title,price_cents,category,size,color,location,condition,published_at,listing_images(storage_path,alt_text,sort_order)")
         .eq("seller_id", id)
         .eq("status", "published")
         .order("published_at", { ascending: false });
@@ -199,6 +214,16 @@ const UserProfile = () => {
                 </div>
               )}
               {profile.bio && <p className="text-muted-foreground text-balance">{profile.bio}</p>}
+              <div className="mt-5">
+                <SellerTrustBadges
+                  fullName={profile.full_name || profile.username}
+                  location={profile.location}
+                  bio={profile.bio}
+                  phone={profile.phone}
+                  phoneVerified={profile.phone_verified}
+                  sellerBadge={profile.seller_badge}
+                />
+              </div>
               {profile.phone && (
                 <a
                   href={`https://wa.me/${profile.phone.replace(/\D/g, "")}`}
@@ -220,6 +245,11 @@ const UserProfile = () => {
 
       <section className="py-12 md:py-20 bg-secondary/40">
         <div className="container">
+          <div className="mb-8">
+            <span className="text-primary text-sm font-medium uppercase tracking-widest">Publicados</span>
+            <h2 className="font-serif text-3xl md:text-4xl mt-3">Anuncios de este vendedor</h2>
+          </div>
+
           {listings.length === 0 ? (
             <div className="text-center py-16 text-muted-foreground">
               Este usuario no tiene anuncios publicados ahora mismo.
@@ -261,15 +291,17 @@ const UserProfile = () => {
                       <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
                       <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{listing.location || "Sin ubicación"}</span>
                     </div>
-                    <a
-                      href={wa(listing)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(event) => event.stopPropagation()}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
-                    >
-                      <MessageCircle className="w-4 h-4" /> Me interesa por WhatsApp
-                    </a>
+                    {listing.seller_id !== currentUserId && (
+                      <a
+                        href={wa(listing)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(event) => event.stopPropagation()}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
+                      >
+                        <MessageCircle className="w-4 h-4" /> Me interesa por WhatsApp
+                      </a>
+                    )}
                   </div>
                 </article>
               ))}

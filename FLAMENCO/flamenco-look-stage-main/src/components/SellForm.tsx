@@ -105,6 +105,7 @@ export const SellForm = () => {
       price_cents: Math.round(price * 100),
       currency: "EUR",
       location: String(data.get("ubicacion") || "").trim() || null,
+      shipping_available: data.get("shipping_available") === "on",
       status: "published",
     }).select("id").single();
 
@@ -199,6 +200,13 @@ export const SellForm = () => {
                 <Field name="precio" label="Precio (€)" type="number" required />
               </div>
               <Field name="ubicacion" label="Ubicación" placeholder="Sevilla, Jerez..." required />
+              <label className="flex gap-3 items-start rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm text-muted-foreground cursor-pointer">
+                <input type="checkbox" name="shipping_available" className="mt-1 accent-primary" />
+                <span>
+                  <span className="block font-medium text-foreground">Envío disponible</span>
+                  Puedo enviar la prenda si lo acuerdo con la compradora.
+                </span>
+              </label>
               <div>
                 <label className="text-sm font-medium block mb-1.5">Descripción</label>
                 <textarea name="descripcion" rows={3} maxLength={500} className="w-full rounded-xl border border-input bg-background px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" placeholder="Cuéntanos detalles: año de confección, taller, retoques..." />

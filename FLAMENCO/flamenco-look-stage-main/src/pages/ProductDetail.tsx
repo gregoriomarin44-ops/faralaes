@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Flag, Mail, MapPin, MessageCircle, User, X } from "lucide-react";
 import { toast } from "sonner";
 import placeholderImage from "@/assets/product-traje-coral.jpg";
+import { SellerTrustBadges } from "@/components/SellerTrustBadges";
 import { supabase } from "@/integrations/supabase/client";
+import { formatEuroFromCents, getDiscountPercent, getRelativeTime, wasEditedAfterPublished } from "@/lib/listingDisplay";
 
 type ListingImage = {
   storage_path: string;
@@ -16,13 +18,40 @@ type ProductListing = {
   title: string;
   description: string;
   price_cents: number;
+  original_price_cents: number | null;
   category: string;
   size: string | null;
   color: string | null;
   location: string | null;
+  shipping_available: boolean;
   condition: "new" | "like_new" | "good";
   seller_id: string;
+  published_at: string | null;
+  updated_at: string | null;
   listing_images: ListingImage[];
+};
+
+type RelatedListing = {
+  id: string;
+  title: string;
+  price_cents: number;
+  category: string;
+  size: string | null;
+  location: string | null;
+  condition: ProductListing["condition"];
+  listing_images?: ListingImage[];
+  imageUrl?: string | null;
+  imageAlt?: string | null;
+};
+
+type RecentlyViewedItem = {
+  id: string;
+  title: string;
+  price_cents: number;
+  size: string | null;
+  condition: ProductListing["condition"];
+  location: string | null;
+  image_url: string | null;
 };
 
 type GalleryImage = {
@@ -34,6 +63,10 @@ type SellerProfile = {
   username: string | null;
   full_name: string | null;
   location: string | null;
+  bio: string | null;
+  phone: string | null;
+  phone_verified: boolean | null;
+  seller_badge: string | null;
 };
 
 const reportReasons = [
@@ -54,11 +87,7 @@ const conditionLabels: Record<ProductListing["condition"], string> = {
   good: "Buen estado",
 };
 
-const formatPrice = (priceCents: number) =>
-  new Intl.NumberFormat("es-ES", {
-    minimumFractionDigits: priceCents % 100 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(priceCents / 100);
+const RECENTLY_VIEWED_KEY = "faralaes_recently_viewed";
 
 const wa = (listing: ProductListing) => {
   const message = `Hola, te escribo desde Faralaes.
@@ -66,7 +95,7 @@ const wa = (listing: ProductListing) => {
 Me interesa este artículo:
 
 ${listing.title}
-Precio: ${formatPrice(listing.price_cents)}€
+Precio: ${formatEuroFromCents(listing.price_cents)}€
 Talla: ${listing.size || "Única"}
 Ubicación: ${listing.location || "Sin ubicación"}
 
@@ -89,6 +118,9 @@ const ProductDetail = () => {
   const [reportReason, setReportReason] = useState<ReportReason>("inappropriate");
   const [reportMessage, setReportMessage] = useState("");
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [relatedListings, setRelatedListings] = useState<RelatedListing[]>([]);
+  const [sellerListings, setSellerListings] = useState<RelatedListing[]>([]);
+  const [recentListings, setRecentListings] = useState<RelatedListing[]>([]);
 
   useEffect(() => {
     const loadListing = async () => {
@@ -103,7 +135,7 @@ const ProductDetail = () => {
       const { data, error } = await (supabase as any)
         .from("listings")
         .select(
-          "id,title,description,price_cents,category,size,color,location,condition,seller_id,listing_images(storage_path,alt_text,sort_order)"
+          "id,title,description,price_cents,original_price_cents,category,size,color,location,shipping_available,condition,seller_id,published_at,updated_at,listing_images(storage_path,alt_text,sort_order)"
         )
         .eq("id", id)
         .eq("status", "published")
@@ -132,7 +164,7 @@ const ProductDetail = () => {
 
       const { data: profileData, error: profileError } = await (supabase as any)
         .from("profiles")
-        .select("username,full_name,location")
+        .select("username,full_name,location,bio,phone,phone_verified,seller_badge")
         .eq("id", row.seller_id)
         .maybeSingle();
 
@@ -140,6 +172,12 @@ const ProductDetail = () => {
         console.error("[ProductDetail] Supabase seller profile query failed", {
           sellerId: row.seller_id,
           error: profileError,
+        });
+      } else {
+        console.log("[ProductDetail] seller trust profile", {
+          sellerId: row.seller_id,
+          phone_verified: profileData?.phone_verified,
+          seller_badge: profileData?.seller_badge,
         });
       }
 
@@ -181,6 +219,204 @@ const ProductDetail = () => {
 
     loadListing();
   }, [id]);
+
+  useEffect(() => {
+    const loadRelatedListings = async () => {
+      if (!listing) {
+        setRelatedListings([]);
+        return;
+      }
+
+      const db = supabase as any;
+      const selectFields = "id,title,price_cents,category,size,location,condition,listing_images(storage_path,alt_text,sort_order)";
+
+      const { data: sameCategoryData, error: sameCategoryError } = await db
+        .from("listings")
+        .select(selectFields)
+        .eq("status", "published")
+        .eq("category", listing.category)
+        .neq("id", listing.id)
+        .order("published_at", { ascending: false })
+        .limit(8);
+
+      if (sameCategoryError) {
+        toast.error(sameCategoryError.message);
+        return;
+      }
+
+      const related = (sameCategoryData || []) as RelatedListing[];
+      let rows = related;
+
+      if (related.length < 4) {
+        const excludeIds = [listing.id, ...related.map((item) => item.id)];
+        const { data: fallbackData, error: fallbackError } = await db
+          .from("listings")
+          .select(selectFields)
+          .eq("status", "published")
+          .not("id", "in", `(${excludeIds.join(",")})`)
+          .order("published_at", { ascending: false })
+          .limit(8 - related.length);
+
+        if (fallbackError) {
+          toast.error(fallbackError.message);
+        } else {
+          rows = [...related, ...((fallbackData || []) as RelatedListing[])];
+        }
+      }
+
+      const limitedRows = rows.slice(0, 8);
+      const imagePaths = limitedRows
+        .map((item) => [...(item.listing_images || [])].sort((a, b) => a.sort_order - b.sort_order)[0]?.storage_path)
+        .filter(Boolean) as string[];
+      const signedUrls = new Map<string, string>();
+
+      if (imagePaths.length > 0) {
+        const { data: signedData, error: signedError } = await supabase.storage
+          .from("listing-images")
+          .createSignedUrls(imagePaths, 60 * 60);
+
+        if (signedError) {
+          toast.error(signedError.message);
+        } else {
+          signedData?.forEach((signed) => {
+            if (signed.path && signed.signedUrl) {
+              signedUrls.set(signed.path, signed.signedUrl);
+            }
+          });
+        }
+      }
+
+      setRelatedListings(
+        limitedRows.map((item) => {
+          const firstImage = [...(item.listing_images || [])].sort((a, b) => a.sort_order - b.sort_order)[0];
+
+          return {
+            ...item,
+            imageUrl: firstImage ? signedUrls.get(firstImage.storage_path) || null : null,
+            imageAlt: firstImage?.alt_text || item.title,
+          };
+        })
+      );
+    };
+
+    loadRelatedListings();
+  }, [listing]);
+
+  useEffect(() => {
+    const loadSellerListings = async () => {
+      if (!listing) {
+        setSellerListings([]);
+        return;
+      }
+
+      const { data, error } = await (supabase as any)
+        .from("listings")
+        .select("id,title,price_cents,category,size,location,condition,listing_images(storage_path,alt_text,sort_order)")
+        .eq("status", "published")
+        .eq("seller_id", listing.seller_id)
+        .neq("id", listing.id)
+        .order("published_at", { ascending: false })
+        .limit(8);
+
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+
+      const rows = (data || []) as RelatedListing[];
+      const imagePaths = rows
+        .map((item) => [...(item.listing_images || [])].sort((a, b) => a.sort_order - b.sort_order)[0]?.storage_path)
+        .filter(Boolean) as string[];
+      const signedUrls = new Map<string, string>();
+
+      if (imagePaths.length > 0) {
+        const { data: signedData, error: signedError } = await supabase.storage
+          .from("listing-images")
+          .createSignedUrls(imagePaths, 60 * 60);
+
+        if (signedError) {
+          toast.error(signedError.message);
+        } else {
+          signedData?.forEach((signed) => {
+            if (signed.path && signed.signedUrl) {
+              signedUrls.set(signed.path, signed.signedUrl);
+            }
+          });
+        }
+      }
+
+      setSellerListings(
+        rows.map((item) => {
+          const firstImage = [...(item.listing_images || [])].sort((a, b) => a.sort_order - b.sort_order)[0];
+
+          return {
+            ...item,
+            imageUrl: firstImage ? signedUrls.get(firstImage.storage_path) || null : null,
+            imageAlt: firstImage?.alt_text || item.title,
+          };
+        })
+      );
+    };
+
+    loadSellerListings();
+  }, [listing]);
+
+  useEffect(() => {
+    const readRecentItems = () => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(RECENTLY_VIEWED_KEY) || "[]");
+        return Array.isArray(parsed)
+          ? parsed.filter((value): value is RecentlyViewedItem => Boolean(value?.id && value?.title && typeof value.price_cents === "number"))
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const writeRecentItems = (items: RecentlyViewedItem[]) => {
+      localStorage.setItem(RECENTLY_VIEWED_KEY, JSON.stringify(items.slice(0, 12)));
+      console.log("[ProductDetail] recently viewed saved", items.slice(0, 12));
+    };
+
+    const showRecentItems = (currentListingId: string, items: RecentlyViewedItem[]) => {
+      setRecentListings(
+        items
+          .filter((item) => item.id !== currentListingId)
+          .slice(0, 6)
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            price_cents: item.price_cents,
+            category: "",
+            size: item.size,
+            location: item.location,
+            condition: item.condition,
+            imageUrl: item.image_url,
+            imageAlt: item.title,
+          }))
+      );
+    };
+
+    if (!listing?.id) {
+      setRecentListings([]);
+      return;
+    }
+
+    const currentItems = readRecentItems();
+    showRecentItems(listing.id, currentItems);
+
+    const currentSnapshot: RecentlyViewedItem = {
+      id: listing.id,
+      title: listing.title,
+      price_cents: listing.price_cents,
+      size: listing.size,
+      condition: listing.condition,
+      location: listing.location,
+      image_url: images[0]?.url || null,
+    };
+    const nextItems = [currentSnapshot, ...currentItems.filter((item) => item.id !== listing.id)];
+    writeRecentItems(nextItems);
+  }, [listing, images]);
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
@@ -362,6 +598,10 @@ const ProductDetail = () => {
   }
 
   const mainImage = images[selectedImage]?.url || placeholderImage;
+  const discount = getDiscountPercent(listing.original_price_cents, listing.price_cents);
+  const publishedAgo = getRelativeTime(listing.published_at);
+  const editedAgo = wasEditedAfterPublished(listing.published_at, listing.updated_at) ? getRelativeTime(listing.updated_at) : null;
+  const isOwner = currentUserId === listing.seller_id;
 
   return (
     <main className="min-h-screen bg-background">
@@ -400,7 +640,19 @@ const ProductDetail = () => {
             <div className="mb-6">
               <span className="text-primary text-sm font-medium uppercase tracking-widest">{listing.category}</span>
               <h1 className="font-serif text-4xl md:text-6xl mt-3 mb-4 text-balance">{listing.title}</h1>
-              <div className="font-serif text-3xl text-primary">{Math.round(listing.price_cents / 100)}€</div>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="font-serif text-3xl text-primary">{formatEuroFromCents(listing.price_cents)}€</div>
+                {discount && (
+                  <div className="flex items-center gap-2 pb-1 text-sm">
+                    <span className="text-muted-foreground line-through">{formatEuroFromCents(listing.original_price_cents || 0)}€</span>
+                    <span className="rounded-full bg-primary/10 px-2 py-0.5 text-primary font-semibold">-{discount}%</span>
+                  </div>
+                )}
+              </div>
+              <div className="mt-3 text-sm text-muted-foreground">
+                {publishedAgo && <span>Publicado {publishedAgo}</span>}
+                {editedAgo && <span className="block">Editado {editedAgo}</span>}
+              </div>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3 mb-8 text-sm">
@@ -411,6 +663,12 @@ const ProductDetail = () => {
               <Detail label="Ubicación" value={listing.location || "Sin ubicación"} />
               <Detail label="Vendedor" value={sellerName} />
             </div>
+
+            {listing.shipping_available && (
+              <div className="inline-flex items-center rounded-full border border-primary/20 bg-primary/10 px-4 py-2 text-sm font-medium text-primary mb-8">
+                ✔ Envío disponible
+              </div>
+            )}
 
             <div className="prose prose-sm max-w-none mb-8">
               <h2 className="font-serif text-2xl mb-3">Descripción</h2>
@@ -430,24 +688,40 @@ const ProductDetail = () => {
                 </>
               )}
             </div>
+            {seller && (
+              <div className="mb-6">
+                <SellerTrustBadges
+                  fullName={seller.full_name || seller.username}
+                  location={seller.location}
+                  bio={seller.bio}
+                  phone={seller.phone}
+                  phoneVerified={seller.phone_verified}
+                  sellerBadge={seller.seller_badge}
+                />
+              </div>
+            )}
 
-            <a
-              href={wa(listing)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-4 rounded-full bg-primary text-primary-foreground font-medium shadow-coral hover:bg-primary-deep transition-smooth"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Me interesa por WhatsApp
-            </a>
-            <button
-              type="button"
-              onClick={startConversation}
-              className="w-full sm:w-auto sm:ml-3 mt-3 sm:mt-0 inline-flex items-center justify-center gap-2 px-7 py-4 rounded-full bg-foreground text-background font-medium hover:bg-foreground/85 transition-smooth"
-            >
-              <Mail className="w-4 h-4" />
-              Enviar mensaje
-            </button>
+            {!isOwner && (
+              <>
+                <a
+                  href={wa(listing)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-4 rounded-full bg-primary text-primary-foreground font-medium shadow-coral hover:bg-primary-deep transition-smooth"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Me interesa por WhatsApp
+                </a>
+                <button
+                  type="button"
+                  onClick={startConversation}
+                  className="w-full sm:w-auto sm:ml-3 mt-3 sm:mt-0 inline-flex items-center justify-center gap-2 px-7 py-4 rounded-full bg-foreground text-background font-medium hover:bg-foreground/85 transition-smooth"
+                >
+                  <Mail className="w-4 h-4" />
+                  Enviar mensaje
+                </button>
+              </>
+            )}
             {currentUserId && (
               <button
                 type="button"
@@ -460,6 +734,58 @@ const ProductDetail = () => {
             )}
           </div>
         </div>
+
+        {sellerListings.length > 0 && (
+          <section className="mt-16 md:mt-24">
+            <div className="max-w-6xl">
+              <div className="mb-8">
+                <span className="text-primary text-sm font-medium uppercase tracking-widest">Del mismo vendedor</span>
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mt-3">
+                  <h2 className="font-serif text-3xl md:text-4xl">Más de este vendedor</h2>
+                  <Link to={`/usuario/${listing.seller_id}`} className="text-sm font-medium text-primary hover:underline sm:pb-1">
+                    Ver más de este vendedor →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 md:gap-7">
+                {sellerListings.map((item) => (
+                  <ListingCard key={item.id} item={item} onOpen={() => navigate(`/producto/${item.id}`)} />
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {relatedListings.length > 0 && (
+          <section className="mt-16 md:mt-24">
+            <div className="mb-8">
+              <span className="text-primary text-sm font-medium uppercase tracking-widest">También te puede interesar</span>
+              <h2 className="font-serif text-3xl md:text-4xl mt-3">Artículos similares</h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 md:gap-7">
+              {relatedListings.map((item) => (
+                <ListingCard key={item.id} item={item} onOpen={() => navigate(`/producto/${item.id}`)} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {recentListings.length > 0 && (
+          <section className="mt-16 md:mt-24">
+            <div className="mb-8">
+              <span className="text-primary text-sm font-medium uppercase tracking-widest">Tu historial</span>
+              <h2 className="font-serif text-3xl md:text-4xl mt-3">Vistos recientemente</h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-5 md:gap-6">
+              {recentListings.map((item) => (
+                <ListingCard key={item.id} item={item} onOpen={() => navigate(`/producto/${item.id}`)} />
+              ))}
+            </div>
+          </section>
+        )}
       </section>
 
       {reportOpen && (
@@ -522,6 +848,44 @@ const Detail = ({ label, value }: { label: string; value: string }) => (
     <div className="text-xs uppercase tracking-wider text-muted-foreground mb-1">{label}</div>
     <div className="font-medium text-foreground">{value}</div>
   </div>
+);
+
+const ListingCard = ({ item, onOpen }: { item: RelatedListing; onOpen: () => void }) => (
+  <article
+    onClick={onOpen}
+    className="group bg-card rounded-2xl overflow-hidden border border-border/60 hover:shadow-soft transition-smooth cursor-pointer"
+    tabIndex={0}
+    onKeyDown={(event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        onOpen();
+      }
+    }}
+  >
+    <div className="aspect-[4/5] overflow-hidden bg-muted">
+      <img
+        src={item.imageUrl || placeholderImage}
+        alt={item.imageAlt || item.title}
+        loading="lazy"
+        width={800}
+        height={1000}
+        className="w-full h-full object-cover group-hover:scale-105 transition-smooth duration-700"
+      />
+    </div>
+    <div className="p-5">
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <h3 className="font-serif text-lg leading-snug">{item.title}</h3>
+        <div className="font-serif text-xl text-primary whitespace-nowrap">{formatEuroFromCents(item.price_cents)}€</div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>Talla {item.size || "Única"}</span>
+        <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
+        <span>{conditionLabels[item.condition]}</span>
+        <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
+        <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{item.location || "Sin ubicación"}</span>
+      </div>
+    </div>
+  </article>
 );
 
 export default ProductDetail;

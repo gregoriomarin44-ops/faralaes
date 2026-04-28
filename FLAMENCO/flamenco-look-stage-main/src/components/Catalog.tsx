@@ -1,20 +1,26 @@
 import { useEffect, useState } from "react";
-import { Heart, MapPin, MessageCircle } from "lucide-react";
+import { Heart, Mail, MapPin, MessageCircle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import placeholderImage from "@/assets/product-traje-coral.jpg";
 import { supabase } from "@/integrations/supabase/client";
+import { formatEuroFromCents, getDiscountPercent, getRelativeTime, wasEditedAfterPublished } from "@/lib/listingDisplay";
 
 type Listing = {
   id: string;
+  seller_id: string;
   title: string;
   price_cents: number;
+  original_price_cents: number | null;
   category: string;
   size: string | null;
   color: string | null;
   location: string | null;
+  shipping_available: boolean;
   condition: "new" | "like_new" | "good";
   status: "published";
+  published_at: string | null;
+  updated_at: string | null;
   imageUrl?: string | null;
   imageAlt?: string | null;
   images?: ListingGalleryImage[];
@@ -80,19 +86,40 @@ const FilterPills = ({ items, value, onChange }: { items: string[]; value: strin
   </div>
 );
 
+const EmptyCatalogMessage = ({ articleSearch, locationSearch }: { articleSearch: string; locationSearch: string }) => {
+  const article = articleSearch.trim();
+  const location = locationSearch.trim();
+
+  if (article && location) {
+    return <>No se ha encontrado ningún anuncio de {article} en {location}.</>;
+  }
+
+  if (article) {
+    return <>No se ha encontrado ningún anuncio de {article}.</>;
+  }
+
+  if (location) {
+    return <>No se ha encontrado ningún anuncio en {location}.</>;
+  }
+
+  return <>No hay prendas que coincidan con la búsqueda o los filtros.</>;
+};
+
 export const Catalog = () => {
   const navigate = useNavigate();
   const [listings, setListings] = useState<Listing[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  const [articleSearch, setArticleSearch] = useState("");
+  const [locationSearch, setLocationSearch] = useState("");
   const [order, setOrder] = useState<OrderOption>("recent");
   const [cat, setCat] = useState("Todas");
   const [talla, setTalla] = useState("Todas");
   const [estado, setEstado] = useState("Todos");
   const [color, setColor] = useState("Todos");
   const [precio, setPrecio] = useState("Todos");
+  const [shippingOnly, setShippingOnly] = useState(false);
   const [filterOptions, setFilterOptions] = useState({
     categorias: ["Todas"],
     tallas: ["Todas"],
@@ -147,18 +174,23 @@ export const Catalog = () => {
 
       let query = (supabase as any)
         .from("listings")
-        .select("id,title,price_cents,category,size,color,location,condition,status,published_at,listing_images(storage_path,alt_text,sort_order)")
+        .select("id,seller_id,title,price_cents,original_price_cents,category,size,color,location,shipping_available,condition,status,published_at,updated_at,listing_images(storage_path,alt_text,sort_order)")
         .eq("status", "published");
 
-      const searchTerm = search.trim().replace(/[%_,]/g, " ");
-      if (searchTerm) {
-        query = query.or(`title.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`);
+      const articleTerm = articleSearch.trim().replace(/[%_,]/g, " ");
+      const locationTerm = locationSearch.trim().replace(/[%_,]/g, " ");
+      if (articleTerm) {
+        query = query.or(`title.ilike.%${articleTerm}%,description.ilike.%${articleTerm}%`);
+      }
+      if (locationTerm) {
+        query = query.ilike("location", `%${locationTerm}%`);
       }
 
       if (cat !== "Todas") query = query.eq("category", cat);
       if (talla !== "Todas") query = query.eq("size", talla);
       if (estado !== "Todos") query = query.eq("condition", conditionValues[estado]);
       if (color !== "Todos") query = query.eq("color", color);
+      if (shippingOnly) query = query.eq("shipping_available", true);
 
       const range = priceRangeInCents(precio);
       if (range.min !== undefined) query = query.gte("price_cents", range.min);
@@ -245,7 +277,7 @@ export const Catalog = () => {
     };
 
     loadListings();
-  }, [search, cat, talla, estado, color, precio, order, userId]);
+  }, [articleSearch, locationSearch, cat, talla, estado, color, precio, shippingOnly, order, userId]);
 
   const toggleFavorite = async (listingId: string) => {
     if (!userId) {
@@ -296,25 +328,67 @@ export const Catalog = () => {
     toast.success("Guardado en favoritos.");
   };
 
-  const formatPrice = (priceCents: number) =>
-    new Intl.NumberFormat("es-ES", {
-      minimumFractionDigits: priceCents % 100 === 0 ? 0 : 2,
-      maximumFractionDigits: 2,
-    }).format(priceCents / 100);
-
   const wa = (listing: Listing) => {
     const message = `Hola, te escribo desde Faralaes.
 
 Me interesa este artículo:
 
 ${listing.title}
-Precio: ${formatPrice(listing.price_cents)}€
+Precio: ${formatEuroFromCents(listing.price_cents)}€
 Talla: ${listing.size || "Única"}
 Ubicación: ${listing.location || "Sin ubicación"}
 
 ¿Sigue disponible?`;
 
     return `https://wa.me/34633195730?text=${encodeURIComponent(message)}`;
+  };
+
+  const startConversation = async (listing: Listing) => {
+    if (!userId) {
+      toast.error("Inicia sesión para enviar un mensaje.");
+      navigate("/auth");
+      return;
+    }
+
+    if (userId === listing.seller_id) {
+      toast.error("Este anuncio es tuyo.");
+      return;
+    }
+
+    const db = supabase as any;
+    const { data: existing, error: existingError } = await db
+      .from("conversations")
+      .select("id")
+      .eq("listing_id", listing.id)
+      .eq("buyer_id", userId)
+      .maybeSingle();
+
+    if (existingError) {
+      toast.error(existingError.message);
+      return;
+    }
+
+    if (existing?.id) {
+      navigate("/mensajes", { state: { conversationId: existing.id } });
+      return;
+    }
+
+    const { data: created, error: createError } = await db
+      .from("conversations")
+      .insert({
+        listing_id: listing.id,
+        buyer_id: userId,
+        seller_id: listing.seller_id,
+      })
+      .select("id")
+      .single();
+
+    if (createError) {
+      toast.error(createError.message);
+      return;
+    }
+
+    navigate("/mensajes", { state: { conversationId: created.id } });
   };
 
   return (
@@ -331,11 +405,19 @@ Ubicación: ${listing.location || "Sin ubicación"}
         </div>
 
         <div className="space-y-3 mb-10">
-          <div className="grid md:grid-cols-[1fr_240px] gap-3">
+          <div className="grid md:grid-cols-[1fr_1fr_220px] gap-3">
             <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Buscar por título o descripción"
+              value={articleSearch}
+              onChange={(event) => setArticleSearch(event.target.value)}
+              placeholder="¿Qué buscas?"
+              aria-label="¿Qué buscas?"
+              className="w-full rounded-full border border-input bg-card px-5 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+            />
+            <input
+              value={locationSearch}
+              onChange={(event) => setLocationSearch(event.target.value)}
+              placeholder="¿Dónde?"
+              aria-label="¿Dónde?"
               className="w-full rounded-full border border-input bg-card px-5 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
             />
             <select
@@ -359,76 +441,135 @@ Ubicación: ${listing.location || "Sin ubicación"}
             <FilterPills items={filterOptions.colores} value={color} onChange={setColor} />
             <FilterPills items={rangosPrecio} value={precio} onChange={setPrecio} />
           </div>
+          <label className="inline-flex w-full md:w-auto items-center gap-3 rounded-full border border-border bg-card px-4 py-2.5 text-sm text-foreground/80 cursor-pointer hover:border-foreground/30 transition-smooth">
+            <input
+              type="checkbox"
+              checked={shippingOnly}
+              onChange={(event) => setShippingOnly(event.target.checked)}
+              className="h-4 w-4 accent-primary"
+            />
+            <span>Solo anuncios con envío disponible</span>
+          </label>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 md:gap-7">
-          {listings.map((p) => (
-            <article
-              key={p.id}
-              onClick={() => navigate(`/producto/${p.id}`)}
-              className="group bg-card rounded-2xl overflow-hidden border border-border/60 hover:shadow-soft transition-smooth cursor-pointer"
-              tabIndex={0}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  navigate(`/producto/${p.id}`);
-                }
-              }}
-            >
-              <div className="aspect-[4/5] overflow-hidden bg-muted relative">
-                <img
-                  src={p.imageUrl || placeholderImage}
-                  alt={p.imageAlt || p.title}
-                  loading="lazy"
-                  width={800}
-                  height={1000}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-smooth duration-700"
-                />
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    toggleFavorite(p.id);
+          {listings.map((p) => {
+              const discount = getDiscountPercent(p.original_price_cents, p.price_cents);
+              const publishedAgo = getRelativeTime(p.published_at);
+              const editedAgo = wasEditedAfterPublished(p.published_at, p.updated_at) ? getRelativeTime(p.updated_at) : null;
+              const isOwner = userId === p.seller_id;
+
+              return (
+                <article
+                  key={p.id}
+                  onClick={() => navigate(`/producto/${p.id}`)}
+                  className="group bg-card rounded-2xl overflow-hidden border border-border/60 hover:shadow-soft transition-smooth cursor-pointer"
+                  tabIndex={0}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      navigate(`/producto/${p.id}`);
+                    }
                   }}
-                  className={`absolute top-3 right-3 w-10 h-10 rounded-full flex items-center justify-center shadow-soft transition-smooth ${
-                    favoriteIds.has(p.id)
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-background/90 text-foreground hover:bg-primary hover:text-primary-foreground"
-                  }`}
-                  aria-label={favoriteIds.has(p.id) ? "Quitar de favoritos" : "Guardar favorito"}
                 >
-                  <Heart className={`w-5 h-5 ${favoriteIds.has(p.id) ? "fill-current" : ""}`} />
-                </button>
-              </div>
-              <div className="p-5">
-                <div className="flex items-start justify-between gap-3 mb-2">
-                  <h3 className="font-serif text-lg leading-snug">{p.title}</h3>
-                  <div className="font-serif text-xl text-primary whitespace-nowrap">{Math.round(p.price_cents / 100)}€</div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground mb-3">
-                  <span>Talla {p.size || "Única"}</span>
-                  <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
-                  <span>{conditionLabels[p.condition]}</span>
-                  <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
-                  <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{p.location || "Sin ubicación"}</span>
-                </div>
-                <a
-                  href={wa(p)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(event) => event.stopPropagation()}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
-                >
-                  <MessageCircle className="w-4 h-4" /> Me interesa por WhatsApp
-                </a>
-              </div>
-            </article>
-          ))}
+                  <div className="aspect-[4/5] overflow-hidden bg-muted relative">
+                    <img
+                      src={p.imageUrl || placeholderImage}
+                      alt={p.imageAlt || p.title}
+                      loading="lazy"
+                      width={800}
+                      height={1000}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-smooth duration-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        toggleFavorite(p.id);
+                      }}
+                      className={`absolute top-3 right-3 w-10 h-10 rounded-full flex items-center justify-center shadow-soft transition-smooth ${
+                        favoriteIds.has(p.id)
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-background/90 text-foreground hover:bg-primary hover:text-primary-foreground"
+                      }`}
+                      aria-label={favoriteIds.has(p.id) ? "Quitar de favoritos" : "Guardar favorito"}
+                    >
+                      <Heart className={`w-5 h-5 ${favoriteIds.has(p.id) ? "fill-current" : ""}`} />
+                    </button>
+                  </div>
+                  <div className="p-5">
+                    <div className="flex items-start justify-between gap-3 mb-2">
+                      <h3 className="font-serif text-lg leading-snug">{p.title}</h3>
+                      <div className="text-right whitespace-nowrap">
+                        <div className="font-serif text-xl text-primary">{formatEuroFromCents(p.price_cents)}€</div>
+                        {discount && (
+                          <div className="flex items-center justify-end gap-1.5 text-xs">
+                            <span className="text-muted-foreground line-through">{formatEuroFromCents(p.original_price_cents || 0)}€</span>
+                            <span className="text-primary font-semibold">-{discount}%</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground mb-2">
+                      <span>Talla {p.size || "Única"}</span>
+                      <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
+                      <span>{conditionLabels[p.condition]}</span>
+                      <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
+                      <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{p.location || "Sin ubicación"}</span>
+                      {p.shipping_available && (
+                        <>
+                          <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
+                          <span>Envío disponible</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-xs text-muted-foreground mb-3">
+                      {publishedAgo && <span>Publicado {publishedAgo}</span>}
+                      {editedAgo && <span className="block">Editado {editedAgo}</span>}
+                    </div>
+                    {isOwner ? (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate("/mis-anuncios");
+                        }}
+                        className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-full bg-muted text-foreground text-sm font-medium hover:bg-muted/70 transition-smooth"
+                      >
+                        Ver / editar en Mis anuncios
+                      </button>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            startConversation(p);
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[#25D366] text-white text-sm font-semibold hover:bg-[#1DA851] transition-smooth shadow-sm"
+                        >
+                          <Mail className="w-4 h-4" /> Enviar mensaje
+                        </button>
+                        <a
+                          href={wa(p)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(event) => event.stopPropagation()}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-background border border-[#25D366]/70 text-[#128C3A] text-sm font-medium hover:bg-[#25D366]/10 transition-smooth"
+                        >
+                          <MessageCircle className="w-4 h-4" /> WhatsApp
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
         </div>
 
         {!loading && listings.length === 0 && (
           <div className="text-center py-16 text-muted-foreground">
-            No hay prendas que coincidan con la búsqueda o los filtros.
+            <EmptyCatalogMessage articleSearch={articleSearch} locationSearch={locationSearch} />
           </div>
         )}
 

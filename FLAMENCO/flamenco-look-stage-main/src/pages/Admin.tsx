@@ -19,10 +19,14 @@ type SellerProfile = {
   id: string;
   full_name: string | null;
   username: string | null;
+  phone_verified: boolean | null;
+  seller_badge: string | null;
 };
 
 type ListingView = Listing & {
   sellerName: string;
+  sellerPhoneVerified: boolean;
+  sellerFeatured: boolean;
 };
 
 type ReportStatus = "pending" | "reviewed" | "dismissed";
@@ -98,7 +102,7 @@ const Admin = () => {
     if (sellerIds.length > 0) {
       const { data: sellersData, error: sellersError } = await db
         .from("profiles")
-        .select("id,full_name,username")
+        .select("id,full_name,username,phone_verified,seller_badge")
         .in("id", sellerIds);
 
       if (sellersError) {
@@ -115,6 +119,8 @@ const Admin = () => {
         return {
           ...listing,
           sellerName: seller?.full_name || seller?.username || "Vendedor",
+          sellerPhoneVerified: Boolean(seller?.phone_verified),
+          sellerFeatured: seller?.seller_badge === "featured",
         };
       })
     );
@@ -190,6 +196,44 @@ const Admin = () => {
     toast.success("Reporte actualizado.");
   };
 
+  const updateSellerTrust = async (sellerId: string, changes: { phone_verified?: boolean; seller_badge?: "featured" | null }) => {
+    const { data, error } = await db
+      .from("profiles")
+      .update(changes)
+      .eq("id", sellerId)
+      .select("id,phone_verified,seller_badge")
+      .maybeSingle();
+
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+
+    console.log("[Admin] seller trust updated", { sellerId, changes, data });
+
+    if (!data) {
+      toast.error("No se encontró el perfil del vendedor para actualizar.");
+      return;
+    }
+
+    setListings((current) =>
+      current.map((listing) =>
+        listing.seller_id === sellerId
+          ? {
+              ...listing,
+              sellerPhoneVerified: Boolean(data.phone_verified),
+              sellerFeatured: data.seller_badge === "featured",
+            }
+          : listing
+      )
+    );
+    toast.success(
+      `Vendedor actualizado: teléfono ${data.phone_verified ? "verificado" : "no verificado"}, ${
+        data.seller_badge === "featured" ? "destacado" : "sin destacado"
+      }.`
+    );
+  };
+
   if (loading) {
     return (
       <main className="min-h-screen bg-background">
@@ -238,6 +282,30 @@ const Admin = () => {
                       <h3 className="font-serif text-xl">{listing.title}</h3>
                       <div className="text-sm text-muted-foreground mt-1">
                         Vendedor: {listing.sellerName} · Estado: {statusLabels[listing.status]} · {listing.published_at ? new Date(listing.published_at).toLocaleString("es-ES") : "Sin fecha"}
+                      </div>
+                      <div className="flex flex-wrap gap-2 mt-3">
+                        <button
+                          type="button"
+                          onClick={() => updateSellerTrust(listing.seller_id, { phone_verified: !listing.sellerPhoneVerified })}
+                          className={`px-3 py-1.5 rounded-full border text-xs font-medium transition-smooth ${
+                            listing.sellerPhoneVerified
+                              ? "bg-primary/10 border-primary/20 text-primary"
+                              : "bg-background border-border text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {listing.sellerPhoneVerified ? "Teléfono verificado" : "Marcar teléfono verificado"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSellerTrust(listing.seller_id, { seller_badge: listing.sellerFeatured ? null : "featured" })}
+                          className={`px-3 py-1.5 rounded-full border text-xs font-medium transition-smooth ${
+                            listing.sellerFeatured
+                              ? "bg-primary/10 border-primary/20 text-primary"
+                              : "bg-background border-border text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {listing.sellerFeatured ? "Vendedor destacado" : "Marcar destacado"}
+                        </button>
                       </div>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2">

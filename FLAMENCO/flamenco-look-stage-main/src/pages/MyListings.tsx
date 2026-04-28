@@ -1,9 +1,10 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Edit3, MapPin, MessageCircle, Trash2 } from "lucide-react";
+import { Edit3, MapPin, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import placeholderImage from "@/assets/product-traje-coral.jpg";
 import { supabase } from "@/integrations/supabase/client";
+import { formatEuroFromCents, getDiscountPercent } from "@/lib/listingDisplay";
 
 type ListingStatus = "draft" | "published" | "reserved" | "sold" | "archived" | "rejected" | "pending";
 
@@ -18,6 +19,7 @@ type MyListing = {
   title: string;
   description: string;
   price_cents: number;
+  original_price_cents: number | null;
   category: string;
   size: string | null;
   color: string | null;
@@ -52,27 +54,6 @@ const statusLabels: Record<(typeof statuses)[number], string> = {
   sold: "Vendido",
 };
 
-const formatPrice = (priceCents: number) =>
-  new Intl.NumberFormat("es-ES", {
-    minimumFractionDigits: priceCents % 100 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(priceCents / 100);
-
-const wa = (listing: MyListing) => {
-  const message = `Hola, te escribo desde Faralaes.
-
-Me interesa este artículo:
-
-${listing.title}
-Precio: ${formatPrice(listing.price_cents)}€
-Talla: ${listing.size || "Única"}
-Ubicación: ${listing.location || "Sin ubicación"}
-
-¿Sigue disponible?`;
-
-  return `https://wa.me/34633195730?text=${encodeURIComponent(message)}`;
-};
-
 const MyListings = () => {
   const [userId, setUserId] = useState<string | null>(null);
   const [listings, setListings] = useState<MyListing[]>([]);
@@ -97,7 +78,7 @@ const MyListings = () => {
 
     const { data, error } = await db
       .from("listings")
-      .select("id,title,description,price_cents,category,size,color,location,condition,status,created_at,listing_images(storage_path,alt_text,sort_order)")
+      .select("id,title,description,price_cents,original_price_cents,category,size,color,location,condition,status,created_at,listing_images(storage_path,alt_text,sort_order)")
       .eq("seller_id", userData.user.id)
       .order("created_at", { ascending: false });
 
@@ -192,6 +173,8 @@ const MyListings = () => {
     const title = String(formData.get("title") || "").trim();
     const description = String(formData.get("description") || "").trim();
     const price = Number(formData.get("price"));
+    const originalPriceRaw = String(formData.get("original_price") || "").trim();
+    const originalPrice = originalPriceRaw ? Number(originalPriceRaw) : null;
     const category = String(formData.get("category") || "").trim();
     const size = String(formData.get("size") || "").trim();
     const color = String(formData.get("color") || "").trim();
@@ -213,6 +196,11 @@ const MyListings = () => {
       return;
     }
 
+    if (originalPrice !== null && (!Number.isFinite(originalPrice) || originalPrice < 0)) {
+      toast.error("Introduce un precio original válido o déjalo vacío.");
+      return;
+    }
+
     if (!category || !categoryOptions.includes(category)) {
       toast.error("Selecciona una categoría válida.");
       return;
@@ -229,6 +217,7 @@ const MyListings = () => {
         title,
         description,
         price_cents: Math.round(price * 100),
+        original_price_cents: originalPrice === null ? null : Math.round(originalPrice * 100),
         category,
         size: size || null,
         color: color || null,
@@ -250,6 +239,7 @@ const MyListings = () => {
               title,
               description,
               price_cents: Math.round(price * 100),
+              original_price_cents: originalPrice === null ? null : Math.round(originalPrice * 100),
               category,
               size: size || null,
               color: color || null,
@@ -336,6 +326,15 @@ const MyListings = () => {
                           step="0.01"
                           className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
                         />
+                        <input
+                          name="original_price"
+                          type="number"
+                          defaultValue={listing.original_price_cents ? listing.original_price_cents / 100 : ""}
+                          min={0}
+                          step="0.01"
+                          placeholder="Precio original opcional (€)"
+                          className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+                        />
                         <select
                           name="category"
                           defaultValue={listing.category}
@@ -399,10 +398,22 @@ const MyListings = () => {
                         </div>
                       </form>
                     ) : (
+                      (() => {
+                        const discount = getDiscountPercent(listing.original_price_cents, listing.price_cents);
+
+                        return (
                       <>
                         <div className="flex items-start justify-between gap-3 mb-2">
                           <h3 className="font-serif text-lg leading-snug">{listing.title}</h3>
-                          <div className="font-serif text-xl text-primary whitespace-nowrap">{Math.round(listing.price_cents / 100)}€</div>
+                          <div className="text-right whitespace-nowrap">
+                            <div className="font-serif text-xl text-primary">{formatEuroFromCents(listing.price_cents)}€</div>
+                            {discount && (
+                              <div className="flex items-center justify-end gap-1.5 text-xs">
+                                <span className="text-muted-foreground line-through">{formatEuroFromCents(listing.original_price_cents || 0)}€</span>
+                                <span className="text-primary font-semibold">-{discount}%</span>
+                              </div>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground mb-3">
                           <span>Talla {listing.size || "Única"}</span>
@@ -441,15 +452,9 @@ const MyListings = () => {
                             Eliminar
                           </button>
                         </div>
-                        <a
-                          href={wa(listing)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
-                        >
-                          <MessageCircle className="w-4 h-4" /> Ver WhatsApp
-                        </a>
                       </>
+                        );
+                      })()
                     )}
                   </div>
                 </article>

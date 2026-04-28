@@ -13,6 +13,7 @@ type ListingImage = {
 
 type FavoriteListing = {
   id: string;
+  seller_id: string;
   title: string;
   price_cents: number;
   category: string;
@@ -79,7 +80,7 @@ const Favorites = () => {
 
     const { data, error } = await (supabase as any)
       .from("favorites")
-      .select("listing_id,listings!inner(id,title,price_cents,category,size,color,location,condition,status,listing_images(storage_path,alt_text,sort_order))")
+      .select("listing_id,listings!inner(id,seller_id,title,price_cents,category,size,color,location,condition,status,listing_images(storage_path,alt_text,sort_order))")
       .eq("user_id", userData.user.id)
       .eq("listings.status", "published")
       .order("created_at", { ascending: false });
@@ -238,15 +239,17 @@ const Favorites = () => {
                       <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
                       <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{listing.location || "Sin ubicación"}</span>
                     </div>
-                    <a
-                      href={wa(listing)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(event) => event.stopPropagation()}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
-                    >
-                      <MessageCircle className="w-4 h-4" /> Me interesa por WhatsApp
-                    </a>
+                    {listing.seller_id !== userId && (
+                      <a
+                        href={wa(listing)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(event) => event.stopPropagation()}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-primary-foreground text-sm font-medium hover:bg-primary-deep transition-smooth"
+                      >
+                        <MessageCircle className="w-4 h-4" /> Me interesa por WhatsApp
+                      </a>
+                    )}
                   </div>
                 </article>
               ))}
